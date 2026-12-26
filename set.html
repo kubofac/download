@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ESP32-C3 GPS Bridge（18Hz固定）</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 740px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+    button, select { padding: 8px 14px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px; cursor: pointer; }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .badge { padding: 4px 10px; border-radius: 999px; background: #334155; font-size: 13px; }
+    .status { font-size: 13px; color: #94a3b8; margin-left: auto; }
+    pre { background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; height: 250px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>ESP32-C3 GPS Bridge 設定ツール（18Hz固定）</h2>
+
+  <div class="card">
+    <div class="row" style="margin-top:0;">
+      <button id="btnConnect" class="primary">USB接続</button>
+      <button id="btnDisconnect" disabled>切断</button>
+      <button id="btnGet" disabled>現在値取得 (#GET)</button>
+      <span class="badge">レート: 18Hz / BLE_NMEAはRMC・GGA・GSAのみ</span>
+      <span id="status" class="status">未接続</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>出力モード</strong>
+    <div class="row">
+      <select id="selMode" disabled>
+        <option value="BLE">BLE (RaceChrono DIY 0x1FF8)</option>
+        <option value="BLE_NMEA">BLE_NMEA (Drogger-GPS / NUS: RMC・GGA・GSA)</option>
+        <option value="NMEA">NMEA (USBパススルー / BLE停止)</option>
+        <option value="BOTH">BOTH (RaceChrono BLE + USB NMEA)</option>
+      </select>
+      <button id="btnApply" disabled>モード反映</button>
+      <button id="btnSaveReboot" class="primary" disabled>保存して再起動</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>シリアルログ</strong>
+    <div class="row"><button id="btnClear">ログ消去</button></div>
+    <pre id="log"></pre>
+  </div>
+
+  <script>
+    let port = null, writer = null, reader = null, readLoopActive = false, lineBuffer = "";
+    const el = (id) => document.getElementById(id);
+    const appendLog = (t) => { const b = el("log"); b.textContent += t + "\n"; b.scrollTop = b.scrollHeight; };
+
+    const setUiConnected = (c) => {
+      el("btnConnect").disabled = c; el("btnDisconnect").disabled = !c; el("btnGet").disabled = !c;
+      el("selMode").disabled = !c; el("btnApply").disabled = !c; el("btnSaveReboot").disabled = !c;
+      el("status").textContent = c ? "接続中 (115200bps)" : "未接続";
+    };
+
+    async function sendCmd(cmd) {
+      if (!writer) return;
+      await writer.write(new TextEncoder().encode(cmd + "\n"));
+      appendLog("> " + cmd);
+    }
+
+    function handleLine(line) {
+      const s = line.trim();
+      if (!s) return;
+      appendLog(s);
+      const m = s.match(/^#CFG MODE=(BLE|BLE_NMEA|NMEA|BOTH)/);
+      if (m) el("selMode").value = m[1];
+    }
+
+    async function readLoop() {
+      const decoder = new TextDecoder();
+      while (readLoopActive && port && port.readable) {
+        reader = port.readable.getReader();
+        try {
+          while (readLoopActive) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const parts = lineBuffer.split(/\r?\n/);
+            lineBuffer = parts.pop() || "";
+            for (const p of parts) handleLine(p);
+          }
+        } catch (err) {
+          if (readLoopActive) appendLog("[ERR] " + err.message);
+        } finally {
+          reader.releaseLock();
+          reader = null;
+        }
+      }
+    }
+
+    el("btnConnect").addEventListener("click", async () => {
+      if (!("serial" in navigator)) { alert("ChromeまたはEdgeをお使いください。"); return; }
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        writer = port.writable.getWriter();
+        readLoopActive = true;
+        setUiConnected(true);
+        readLoop();
+        await new Promise((r) => setTimeout(r, 250));
+        await sendCmd("#GET");
+      } catch (err) { appendLog("[CONN ERR] " + err.message); }
+    });
+
+    el("btnDisconnect").addEventListener("click", async () => {
+      readLoopActive = false;
+      try { if (reader) await reader.cancel(); } catch (_) {}
+      try { if (writer) { writer.releaseLock(); writer = null; } } catch (_) {}
+      try { if (port) { await port.close(); port = null; } } catch (_) {}
+      setUiConnected(false);
+    });
+
+    el("btnGet").addEventListener("click", () => sendCmd("#GET"));
+    el("btnApply").addEventListener("click", () => sendCmd("#SET MODE=" + el("selMode").value));
+    el("btnSaveReboot").addEventListener("click", async () => {
+      await sendCmd("#SET MODE=" + el("selMode").value);
+      await sendCmd("#SAVE");
+      await sendCmd("#REBOOT");
+    });
+    el("btnClear").addEventListener("click", () => { el("log").textContent = ""; });
+  </script>
+</body>
+</html>
