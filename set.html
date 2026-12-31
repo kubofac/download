@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>ESP32-C3 GPS Bridge（18Hz固定）</title>
+  <title>GPS Bridge</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 740px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
@@ -17,14 +17,14 @@
   </style>
 </head>
 <body>
-  <h2>KLAP GPS 設定ツール（18Hz）</h2>
+  <h2>KLAP GPS 設定ツール</h2>
 
   <div class="card">
     <div class="row" style="margin-top:0;">
       <button id="btnConnect" class="primary">USB接続</button>
       <button id="btnDisconnect" disabled>切断</button>
       <button id="btnGet" disabled>現在値取得 (#GET)</button>
-      <span class="badge">レート: 18Hz / BLE_NMEAはRMC・GGA・GSAのみ</span>
+      <span class="badge">レート: 10Hz (M7) /18Hz(M10)</span>
       <span id="status" class="status">未接続</span>
     </div>
   </div>
@@ -34,7 +34,7 @@
     <div class="row">
       <select id="selMode" disabled>
         <option value="BLE">BLE (RaceChrono DIY 0x1FF8)</option>
-        <option value="BLE_NMEA">BLE_NMEA (Drogger-GPS / NUS: RMC・GGA・GSA)</option>
+        <option value="BLE_NMEA">BLE_NMEA (Drogger-GPS: NMEA)</option>
         <option value="NMEA">NMEA (USBパススルー / BLE停止)</option>
         <option value="BOTH">BOTH (RaceChrono BLE + USB NMEA)</option>
       </select>
@@ -70,7 +70,7 @@
       const s = line.trim();
       if (!s) return;
       appendLog(s);
-      const m = s.match(/^#CFG MODE=(BLE|BLE_NMEA|NMEA|BOTH)/);
+      const m = s.match(/^#CFG MODE=(BLE_NMEA|BLE|NMEA|BOTH)\b/);
       if (m) el("selMode").value = m[1];
     }
 
