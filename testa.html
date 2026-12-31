@@ -1,33 +1,37 @@
-<button id="usb">USB接続</button>
-<pre id="log"></pre>
-<script type="module">
-import { serial as polyfill } from
-  'https://cdn.jsdelivr.net/npm/web-serial-polyfill@1.0.15/dist/serial.js';
-
-const isAndroid = /Android/i.test(navigator.userAgent);
-const api = isAndroid ? polyfill : navigator.serial;
-
-document.getElementById('usb').onclick = async () => {
-  const log = document.getElementById('log');
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<button id="b" style="font-size:24px">USB接続</button>
+<pre id="s"></pre>
+<pre id="d" style="white-space:pre-wrap"></pre>
+<script>
+b.onclick = async () => {
+  const step = t => s.textContent += t + '\n';
+  s.textContent = '';
   try {
-    const port = await api.requestPort({ filters: [{ usbVendorId: 0x303A }] });
-    await port.open({ baudRate: 115200 });
-    await port.setSignals({ dataTerminalReady: true });
-    const reader = port.readable.getReader();
+    const dev = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x303A }] });
+    await dev.open(); step('open OK');
+    if (!dev.configuration) await dev.selectConfiguration(1);
+    const ifs = dev.configuration.interfaces;
+    const ctrl = ifs.find(i => i.alternate.interfaceClass === 2);
+    const data = ifs.find(i => i.alternate.interfaceClass === 10);
+    await dev.claimInterface(ctrl.interfaceNumber);
+    await dev.claimInterface(data.interfaceNumber); step('claim OK');
+    await dev.controlTransferOut({ requestType: 'class', recipient: 'interface',
+      request: 0x22, value: 0x01, index: ctrl.interfaceNumber });
+    step('DTR OK 受信待ち');
+    const ep = data.alternate.endpoints.find(e => e.direction === 'in').endpointNumber;
     const dec = new TextDecoder();
-    let buf = '';
+    let total = 0;
     while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (/^\$G.RMC/.test(line)) log.textContent = line; // ここを計測処理へ
-      }
+      const r = await dev.transferIn(ep, 64);
+      if (r.status === 'stall') { await dev.clearHalt('in', ep); continue; }
+      if (!r.data || !r.data.byteLength) continue;
+      total += r.data.byteLength;
+      d.textContent = total + ' bytes\n' + dec.decode(r.data);
     }
   } catch (e) {
-    log.textContent = e.message;
+    step('エラー: ' + e.message);
   }
 };
 </script>
