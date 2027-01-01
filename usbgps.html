@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>USB GPS 設定ツール</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 740px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+    button, select { padding: 8px 14px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px; cursor: pointer; }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .badge { padding: 4px 10px; border-radius: 999px; background: #334155; font-size: 13px; }
+    .status { font-size: 13px; color: #94a3b8; margin-left: auto; }
+    pre { background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; height: 250px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>USB GPS 設定ツール(u-blox / MTK)</h2>
+
+  <div class="card">
+    <div class="row" style="margin-top:0;">
+      <button id="btnConnect" class="primary">USB接続</button>
+      <button id="btnDisconnect" disabled>切断</button>
+      <select id="selBaud">
+        <option>9600</option><option>38400</option><option>57600</option><option selected>115200</option>
+      </select>
+      <span id="status" class="status">未接続</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>測位レート</strong>
+    <div class="row">
+      <button id="btn10" class="primary" disabled>10Hzにする</button>
+      <button id="btn18" disabled>18Hzにする (M10)</button>
+      <button id="btnSave" disabled>GPSに保存</button>
+      <span id="hz" class="status">実測 -- Hz</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>シリアルログ</strong>
+    <div class="row"><button id="btnClear">ログ消去</button></div>
+    <pre id="log"></pre>
+  </div>
+
+  <script>
+    let port = null, writer = null, reader = null, readLoopActive = false, lineBuffer = "";
+    const el = (id) => document.getElementById(id);
+    const appendLog = (t) => { const b = el("log"); b.textContent += t + "\n"; b.scrollTop = b.scrollHeight; };
+
+    let count = 0, useUsb = false;
+    const setUiConnected = (c) => {
+      el("btnConnect").disabled = c; el("selBaud").disabled = c;
+      el("btnDisconnect").disabled = !c; el("btn10").disabled = !c; el("btn18").disabled = !c; el("btnSave").disabled = !c;
+      el("status").textContent = c ? "接続中 (" + el("selBaud").value + "bps)" : "未接続";
+    };
+
+    function handleLine(line) {
+      const s = line.trim();
+      if (!s) return;
+      if (/^\$..RMC/.test(s)) count++;
+      appendLog(s);
+      const b = el("log");
+      if (b.textContent.length > 20000) b.textContent = b.textContent.slice(-10000);
+    }
+    setInterval(() => { el("hz").textContent = "実測 " + count + " Hz"; count = 0; }, 1000);
+
+    // Android用: WebUSBをシリアルポートと同じ形にする
+    async function requestUsbPort() {
+      const dev = await navigator.usb.requestDevice({ filters: [] });
+      let data, epIn, epOut;
+      const out = (requestType, recipient, request, value, index, body) =>
+        dev.controlTransferOut({ requestType, recipient, request, value, index }, body);
+      return {
+        async open({ baudRate }) {
+          await dev.open();
+          if (!dev.configuration) await dev.selectConfiguration(1);
+          const ifs = dev.configuration.interfaces;
+          const isCp = dev.vendorId === 0x10C4;  // CP210x
+          const isCh = dev.vendorId === 0x1A86 && (dev.productId === 0x7523 || dev.productId === 0x5523);  // CH340
+          const cdc = !isCp && !isCh;
+          data = cdc ? ifs.find(i => i.alternate.interfaceClass === 10) : ifs[0];
+          const ctrl = cdc ? ifs.find(i => i.alternate.interfaceClass === 2) : null;
+          if (!data) throw new Error("対応していないUSB機器です");
+          if (ctrl) await dev.claimInterface(ctrl.interfaceNumber);
+          await dev.claimInterface(data.interfaceNumber);
+          const n = data.interfaceNumber;
+          if (isCp) {
+            await out("vendor", "interface", 0x00, 1, n);
+            await out("vendor", "interface", 0x1E, 0, n, new Uint32Array([baudRate]));
+            await out("vendor", "interface", 0x03, 0x0800, n);
+          } else if (isCh) {
+            await out("vendor", "device", 0xA1, 0, 0);
+            await out("vendor", "device", 0x9A, 0x1312, { 9600: 0xB282, 38400: 0x6483, 57600: 0x9883, 115200: 0xCC83 }[baudRate]);
+            await out("vendor", "device", 0x9A, 0x2518, 0x00C3);
+            await out("vendor", "device", 0xA4, 0xFF9F, 0);
+          } else if (ctrl) {
+            const line = new Uint8Array([0, 0, 0, 0, 0, 0, 8]);
+            new DataView(line.buffer).setUint32(0, baudRate, true);
+            await out("class", "interface", 0x20, 0, ctrl.interfaceNumber, line);
+            await out("class", "interface", 0x22, 0x01, ctrl.interfaceNumber);
+          }
+          const ep = (dir) => data.alternate.endpoints.find(e => e.direction === dir && e.type === "bulk").endpointNumber;
+          epIn = ep("in"); epOut = ep("out");
+          this.readable = new ReadableStream({
+            async pull(c) {
+              const r = await dev.transferIn(epIn, 64);
+              if (r.data && r.data.byteLength) c.enqueue(new Uint8Array(r.data.buffer));
+            }
+          });
+          this.writable = new WritableStream({ write: (chunk) => dev.transferOut(epOut, chunk) });
+        },
+        async close() { await dev.close(); }
+      };
+    }
+
+    async function readLoop() {
+      const decoder = new TextDecoder();
+      while (readLoopActive && port && port.readable) {
+        reader = port.readable.getReader();
+        try {
+          while (readLoopActive) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const parts = lineBuffer.split(/\r?\n/);
+            lineBuffer = parts.pop() || "";
+            for (const p of parts) handleLine(p);
+          }
+        } catch (err) {
+          if (readLoopActive) appendLog("[ERR] " + err.message);
+        } finally {
+          reader.releaseLock();
+          reader = null;
+        }
+      }
+    }
+
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    async function openPort() {
+      await port.open({ baudRate: Number(el("selBaud").value) });
+      writer = port.writable.getWriter();
+      readLoopActive = true;
+      setUiConnected(true);
+      readLoop();
+    }
+
+    async function closePort() {
+      readLoopActive = false;
+      try { if (reader) await reader.cancel(); } catch (_) {}
+      try { if (writer) { writer.releaseLock(); writer = null; } } catch (_) {}
+      await wait(100);
+      try { await port.close(); } catch (_) {}
+      setUiConnected(false);
+    }
+
+    function ubx(cls, id, pl) {
+      const f = [0xB5, 0x62, cls, id, pl.length & 255, pl.length >> 8, ...pl];
+      let a = 0, b = 0;
+      for (const v of f.slice(2)) { a = (a + v) & 255; b = (b + a) & 255; }
+      return new Uint8Array([...f, a, b]);
+    }
+    const send = async (d) => { await writer.write(d); await wait(100); };
+
+    let lastMs = 0;
+
+    async function save() {
+      if (!lastMs) { alert("先に10Hzか18Hzを押して、実測Hzを確認してください"); return; }
+      if (!confirm("今の設定をGPSに保存します。よろしいですか？")) return;
+      try {
+        // M7/M8: 現在の設定を BBR / Flash / EEPROM に保存
+        await send(ubx(0x06, 0x09, [0,0,0,0, 0xFF,0xFF,0,0, 0,0,0,0, 0x17]));
+        // M10: BBR(2) と Flash(4) を別々に書く(Flashが無い機種でもBBRは残る)
+        for (const layer of [2, 4]) {
+          await send(ubx(0x06, 0x8A, [0,layer,0,0, 1,0,0x52,0x40, 0,0xC2,1,0]));  // 115200
+          await send(ubx(0x06, 0x8A, [0,layer,0,0, 1,0,0x21,0x30, lastMs, 0]));   // 周期
+        }
+        appendLog("> 保存命令を送りました。USBを抜き差しして確認してください");
+      } catch (err) { appendLog("[ERR] " + err.message); }
+    }
+
+    async function wake(ms) {
+      try {
+        lastMs = ms;
+        if (el("selBaud").value !== "115200") {  // 遅い場合は先に115200へ
+          await send(ubx(0x06, 0x00, [1,0,0,0, 0xD0,0x08,0,0, 0,0xC2,1,0, 7,0, 3,0, 0,0,0,0]));
+          await send(ubx(0x06, 0x8A, [0,1,0,0, 1,0,0x52,0x40, 0,0xC2,1,0]));
+          await send(new TextEncoder().encode("$PMTK251,115200*1F\r\n"));
+          await closePort();
+          el("selBaud").value = "115200";
+          await openPort();
+        }
+        await send(ubx(0x06, 0x08, [ms, 0, 1, 0, 1, 0]));                      // u-blox M7/M8
+        await send(ubx(0x06, 0x8A, [0,1,0,0, 1,0,0x21,0x30, ms, 0]));          // u-blox M10
+        if (ms === 100) await send(new TextEncoder().encode("$PMTK220,100*2F\r\n"));  // MTK
+        appendLog("> 送信しました。実測Hzを確認してください");
+      } catch (err) { appendLog("[ERR] " + err.message); }
+    }
+
+    el("btnConnect").addEventListener("click", async () => {
+      useUsb = /Android/i.test(navigator.userAgent) || !("serial" in navigator);
+      if (useUsb && !("usb" in navigator)) { alert("AndroidのChrome、またはPCのChrome / Edgeをお使いください。"); return; }
+      try {
+        port = useUsb ? await requestUsbPort() : await navigator.serial.requestPort();
+        await openPort();
+      } catch (err) { appendLog("[CONN ERR] " + err.message); }
+    });
+    el("btnDisconnect").addEventListener("click", closePort);
+    el("btn10").addEventListener("click", () => wake(100));
+    el("btn18").addEventListener("click", () => wake(55));
+    el("btnSave").addEventListener("click", save);
+    el("btnClear").addEventListener("click", () => { el("log").textContent = ""; });
+  </script>
+</body>
+</html>

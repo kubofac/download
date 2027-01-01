@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>GPS Bridge</title>
+  <title>ESP32-C3 GPS Bridge M7（10Hz固定）</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 740px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
@@ -74,6 +74,52 @@
       if (m) el("selMode").value = m[1];
     }
 
+    // Android用: WebUSBをシリアルポートと同じ形にする
+    async function requestUsbPort() {
+      const dev = await navigator.usb.requestDevice({ filters: [] });
+      let data, epIn, epOut;
+      const out = (requestType, recipient, request, value, index, body) =>
+        dev.controlTransferOut({ requestType, recipient, request, value, index }, body);
+      return {
+        async open() {
+          await dev.open();
+          if (!dev.configuration) await dev.selectConfiguration(1);
+          const ifs = dev.configuration.interfaces;
+          const isCp = dev.vendorId === 0x10C4;  // CP210x
+          const isCh = dev.vendorId === 0x1A86 && (dev.productId === 0x7523 || dev.productId === 0x5523);  // CH340
+          const cdc = !isCp && !isCh;
+          data = cdc ? ifs.find(i => i.alternate.interfaceClass === 10) : ifs[0];
+          const ctrl = cdc ? ifs.find(i => i.alternate.interfaceClass === 2) : null;
+          if (!data) throw new Error("対応していないUSB機器です");
+          if (ctrl) await dev.claimInterface(ctrl.interfaceNumber);
+          await dev.claimInterface(data.interfaceNumber);
+          const n = data.interfaceNumber;
+          if (isCp) {
+            await out("vendor", "interface", 0x00, 1, n);
+            await out("vendor", "interface", 0x1E, 0, n, new Uint32Array([115200]));
+            await out("vendor", "interface", 0x03, 0x0800, n);
+          } else if (isCh) {
+            await out("vendor", "device", 0xA1, 0, 0);
+            await out("vendor", "device", 0x9A, 0x1312, 0xCC83);
+            await out("vendor", "device", 0x9A, 0x2518, 0x00C3);
+            await out("vendor", "device", 0xA4, 0xFF9F, 0);
+          } else if (ctrl) {
+            await out("class", "interface", 0x22, 0x01, ctrl.interfaceNumber);
+          }
+          const ep = (dir) => data.alternate.endpoints.find(e => e.direction === dir && e.type === "bulk").endpointNumber;
+          epIn = ep("in"); epOut = ep("out");
+          this.readable = new ReadableStream({
+            async pull(c) {
+              const r = await dev.transferIn(epIn, 64);
+              if (r.data && r.data.byteLength) c.enqueue(new Uint8Array(r.data.buffer));
+            }
+          });
+          this.writable = new WritableStream({ write: (chunk) => dev.transferOut(epOut, chunk) });
+        },
+        async close() { await dev.close(); }
+      };
+    }
+
     async function readLoop() {
       const decoder = new TextDecoder();
       while (readLoopActive && port && port.readable) {
@@ -97,9 +143,10 @@
     }
 
     el("btnConnect").addEventListener("click", async () => {
-      if (!("serial" in navigator)) { alert("ChromeまたはEdgeをお使いください。"); return; }
+      const useUsb = /Android/i.test(navigator.userAgent) || !("serial" in navigator);
+      if (useUsb && !("usb" in navigator)) { alert("AndroidのChrome、またはPCのChrome / Edgeをお使いください。"); return; }
       try {
-        port = await navigator.serial.requestPort();
+        port = useUsb ? await requestUsbPort() : await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
         writer = port.writable.getWriter();
         readLoopActive = true;
