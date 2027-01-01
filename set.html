@@ -17,7 +17,7 @@
   </style>
 </head>
 <body>
-  <h2>KLAP GPS 設定ツール ver1.0</h2>
+  <h2>KLAP GPS 設定ツール <small>v2</small></h2>
 
   <div class="card">
     <div class="row" style="margin-top:0;">
@@ -143,9 +143,13 @@
     }
 
     el("btnConnect").addEventListener("click", async () => {
-      const useUsb = /Android/i.test(navigator.userAgent) || !("serial" in navigator);
+      // 「PC版サイト」のAndroidは Linux と名乗るので、タッチ画面かどうかも見る
+      const ua = navigator.userAgent;
+      const isAndroid = /Android/i.test(ua) || (/Linux/i.test(ua) && navigator.maxTouchPoints > 1);
+      const useUsb = isAndroid || !("serial" in navigator);
       if (useUsb && !("usb" in navigator)) { alert("AndroidのChrome、またはPCのChrome / Edgeをお使いください。"); return; }
       try {
+        appendLog("接続方式: " + (useUsb ? "WebUSB (スマホ)" : "Serial (PC)"));
         port = useUsb ? await requestUsbPort() : await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
         writer = port.writable.getWriter();
