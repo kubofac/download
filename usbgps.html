@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>USB GPS 設定ツール</title>
+  <title>USB GPS 叩き起こし</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 740px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
@@ -17,7 +17,7 @@
   </style>
 </head>
 <body>
-  <h2>USB GPS 設定ツール(u-blox / MTK)</h2>
+  <h2>USB GPS 叩き起こし (u-blox / MTK)</h2>
 
   <div class="card">
     <div class="row" style="margin-top:0;">
@@ -88,6 +88,7 @@
           if (ctrl) await dev.claimInterface(ctrl.interfaceNumber);
           await dev.claimInterface(data.interfaceNumber);
           const n = data.interfaceNumber;
+          appendLog("USB機器 " + dev.vendorId.toString(16) + ":" + dev.productId.toString(16));
           if (isCp) {
             await out("vendor", "interface", 0x00, 1, n);
             await out("vendor", "interface", 0x1E, 0, n, new Uint32Array([baudRate]));
@@ -107,8 +108,11 @@
           epIn = ep("in"); epOut = ep("out");
           this.readable = new ReadableStream({
             async pull(c) {
-              const r = await dev.transferIn(epIn, 64);
-              if (r.data && r.data.byteLength) c.enqueue(new Uint8Array(r.data.buffer));
+              for (;;) {  // 空の応答が来ても受信を続ける
+                const r = await dev.transferIn(epIn, 64);
+                if (r.status === "stall") { await dev.clearHalt("in", epIn); continue; }
+                if (r.data && r.data.byteLength) { c.enqueue(new Uint8Array(r.data.buffer)); return; }
+              }
             }
           });
           this.writable = new WritableStream({ write: (chunk) => dev.transferOut(epOut, chunk) });
@@ -202,7 +206,7 @@
     }
 
     el("btnConnect").addEventListener("click", async () => {
-      useUsb = /Android/i.test(navigator.userAgent) || !("serial" in navigator);
+      useUsb = /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1) || !("serial" in navigator);
       if (useUsb && !("usb" in navigator)) { alert("AndroidのChrome、またはPCのChrome / Edgeをお使いください。"); return; }
       try {
         port = useUsb ? await requestUsbPort() : await navigator.serial.requestPort();
